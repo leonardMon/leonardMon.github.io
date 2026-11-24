@@ -44,6 +44,9 @@
   #auzit { color:var(--mut); font-style:italic; margin:4px 0 0; min-height:20px; }
   .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:10px; } .bar i { display:block; height:100%; background:var(--ok); width:0; transition:width linear; }
   input.cauta { width:100%; font-size:18px; padding:10px; border-radius:10px; border:1px solid var(--line); background:#0b1220; color:var(--txt); margin-top:6px; }
+  #rez.ai { display:block; background:#1d4ed8; }
+  #chat { display:none; } #chat.on { display:block; }
+  #chat p { margin:6px 0; font-size:17px; } #chat p.om { color:#cbd5e1; } #chat p.ag { color:#93c5fd; font-weight:700; }
   #err { color:#fecaca; background:#7f1d1d; padding:12px; border-radius:12px; margin-top:12px; display:none; }
 </style>
 </head>
@@ -52,11 +55,12 @@
 <main>
   <div class="hero">
     <div id="camWrap"><video id="cam" autoplay playsinline muted></video><div id="camMsg">Pornesc camera…</div></div>
-    <button id="mic">🎤 APASĂ ȘI VORBEȘTE<small>„Grosu Mihai, prezent” (sau „am venit”) • „…am plecat” • „…am luat 5 și 7” • „…am nevoie de discuri”</small></button>
+    <button id="mic">🎤 APASĂ ȘI VORBEȘTE<small>„Grosu Mihai, prezent” • „…am luat 5 și 7” • „…ne trebe adeziv” • sau întreabă orice despre scule și pontaj</small></button>
   </div>
   <p id="auzit"></p>
   <div class="txt"><input id="text" placeholder="sau scrie / dictează cu tastatura aici…" autocomplete="off"><button class="b p" id="trimite">OK</button></div>
 
+  <div id="chat" class="card"><h3>🤖 Asistent</h3><div id="chatLog"></div></div>
   <div id="err"></div>
   <div id="rez"></div>
 
@@ -283,7 +287,40 @@ function intelege(text) {
   if (act === 'MATERIAL_CERUT' || act === 'LUAT' || act === 'ADUS') dupa = dupa ? text.trim().split(/\s+/).slice(-dupa.split(' ').filter(Boolean).length).join(' ') : '';
   var cand = cautaOm(inainte.trim() ? inainte : n);
   if (!cand.length && poz >= 0) cand = cautaOm(n);
-  porneste({ nume: cand.length === 1 || (cand.length > 1 && cand[0].s > cand[1].s) ? cand[0].o.nume : null, candidati: cand.slice(0, 6), actiune: act, obiectText: dupa, text: text });
+  var nume = cand.length === 1 || (cand.length > 1 && cand[0].s > cand[1].s) ? cand[0].o.nume : null;
+  // Comenzile clare merg direct (cel mai rapid). Restul – sau o conversație începută – merg la asistentul AI.
+  var clar = nume && act && (['VENIT', 'PLECAT', 'UTILAJ'].indexOf(act) >= 0 ||
+             ((act === 'LUAT' || act === 'ADUS') && numere(dupa).length && numere(dupa).every(function (n) { return (D.inv || []).some(function (x) { return x[0] === n && !x[2]; }); })) ||
+             (act === 'MATERIAL_CERUT' && dupa.length > 2));
+  if (D.ai && (AI.conv && Date.now() < AI.pana || !clar)) return aiTrimite(text);
+  porneste({ nume: nume, candidati: cand.slice(0, 6), actiune: act, obiectText: dupa, text: text });
+}
+
+/* ---------- asistentul AI (vorbește liber cu omul, pune întrebări, notează prin aceleași funcții) ---------- */
+var AI = { conv: '', pana: 0 };
+function chatLinie(cls, t) {
+  var l = el('chatLog'), p = document.createElement('p'); p.className = cls; p.textContent = (cls === 'om' ? '🗣️ ' : '🤖 ') + t; l.appendChild(p);
+  while (l.children.length > 8) l.removeChild(l.firstChild);
+  el('chat').classList.add('on');
+}
+function aiTrimite(text) {
+  if (!AI.conv || Date.now() > AI.pana) { AI.conv = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); el('chatLog').innerHTML = ''; }
+  AI.pana = Date.now() + 120000;
+  el('conf').classList.add('ascuns'); stare = null;
+  chatLinie('om', text);
+  var b = el('rez'); b.className = 'ai'; b.textContent = '🤖 …'; clearTimeout(b._t);
+  var id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  citeste('?api=ai&k=' + encodeURIComponent(CHEIE) + '&s=' + encodeURIComponent(SANTIER) + '&conv=' + AI.conv + '&id=' + id + '&t=' + encodeURIComponent(text), 45000)
+    .then(function (j) {
+      if (!j.ok) throw new Error(j.eroare);
+      var r = j.r; chatLinie('ag', r.mesaj);
+      b.className = r.rosu ? 'bad' : (r.gata ? 'ok' : 'ai'); b.textContent = '🤖 ' + r.mesaj;
+      clearTimeout(b._t); b._t = setTimeout(ascundeRez, r.gata ? 9000 : 30000);
+      if (r.gata) AI.pana = Date.now() + 20000;          // mai poate adăuga ceva câteva secunde
+      vorbeste(r.voce || r.mesaj, r.gata ? null : function () { if (!rec) el('mic').click(); });   // a pus o întrebare → ascultă singur răspunsul
+      incarca();
+    })
+    .catch(function (e) { ascundeRez(); AI.conv = ''; eroare(e); });
 }
 
 function cautaOm(t) {
@@ -445,8 +482,12 @@ function randeazaListe() {
   if (!m.children.length) m.innerHTML = '<li><small>Nimic de cumpărat</small></li>';
 }
 
-function vorbeste(t) {
-  try { var u = new SpeechSynthesisUtterance(String(t).replace(/[⚠️✔✅📷]/g, '')); u.lang = 'ro-RO'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
+function vorbeste(t, gata) {
+  try {
+    var u = new SpeechSynthesisUtterance(String(t).replace(/[⚠️✔✅📷🤖]/g, '')); u.lang = 'ro-RO';
+    if (gata) u.onend = function () { setTimeout(gata, 200); };
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch (e) { if (gata) gata(); }
 }
 function eroare(e) { arataEroare((e && e.message) || String(e)); }
 function arataEroare(t) { var x = el('err'); x.textContent = t; x.style.display = 'block'; try { x.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} clearTimeout(x._t); x._t = setTimeout(function () { x.style.display = 'none'; }, 10000); }
